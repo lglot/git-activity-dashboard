@@ -1,0 +1,17 @@
+# generated output and data (never commit org data)
+dist/
+data/
+*.html
+!index.html
+
+# cloned repos / scratch
+repos/
+*.git/
+gitstats-*/
+
+# python
+__pycache__/
+*.pyc
+
+# os
+.DS_Store

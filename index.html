@@ -1,0 +1,720 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Git Activity</title>
+<!-- ECharts 5, vendored locally so the dashboard works offline. No external deps. -->
+<script src="vendor/echarts.min.js"></script>
+<style>
+  :root{
+    --bg:#0e1117; --panel:#161b22; --panel2:#1c2230; --border:#2a3140;
+    --txt:#e6edf3; --muted:#8b949e; --accent:#58a6ff; --accent2:#3fb950;
+    --danger:#f85149; --warn:#d29922;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0;background:var(--bg);color:var(--txt);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    font-size:14px;line-height:1.4}
+  a{color:var(--accent)}
+  .wrap{max-width:1500px;margin:0 auto;padding:18px 22px 60px}
+  header.top{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap;margin-bottom:14px}
+  header.top h1{font-size:20px;margin:0;font-weight:650;letter-spacing:.2px}
+  header.top .sub{color:var(--muted);font-size:12.5px}
+
+  /* KPI cards */
+  .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:16px}
+  .kpi{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:12px 14px}
+  .kpi .label{color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.6px}
+  .kpi .val{font-size:22px;font-weight:700;margin-top:4px;font-variant-numeric:tabular-nums}
+  .kpi .val.small{font-size:15px;font-weight:600}
+  .kpi.add .val{color:var(--accent2)}
+  .kpi.del .val{color:var(--danger)}
+
+  /* controls */
+  .controls{display:flex;flex-wrap:wrap;gap:14px 22px;align-items:flex-end;
+    background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:12px 14px;margin-bottom:14px}
+  .grp{display:flex;flex-direction:column;gap:5px}
+  .grp .lbl{color:var(--muted);font-size:10.5px;text-transform:uppercase;letter-spacing:.6px}
+  .seg{display:inline-flex;border:1px solid var(--border);border-radius:8px;overflow:hidden;background:var(--panel2)}
+  .seg button{background:transparent;border:0;color:var(--muted);padding:6px 11px;cursor:pointer;font-size:13px;white-space:nowrap}
+  .seg button:hover{color:var(--txt)}
+  .seg button.on{background:var(--accent);color:#06121f;font-weight:600}
+  .chk{display:flex;align-items:center;gap:6px;cursor:pointer;user-select:none;padding-bottom:6px}
+  .chk input{accent-color:var(--accent);width:15px;height:15px}
+  .seg select{background:var(--panel2);color:var(--txt);border:0;border-right:1px solid var(--border);
+    padding:6px 9px;font-size:13px;cursor:pointer}
+  .seg select:last-child{border-right:0}
+  .scopenote{color:var(--muted);font-size:11.5px;margin:-8px 0 16px}
+
+  #chart{width:100%;height:560px;background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:6px}
+  .empty{display:flex;align-items:center;justify-content:center;height:100%;color:var(--muted);font-size:15px}
+
+  /* leaderboard */
+  .tablewrap{margin-top:22px;background:var(--panel);border:1px solid var(--border);border-radius:10px;overflow:hidden}
+  .tablewrap h2{font-size:14px;margin:0;padding:12px 14px;border-bottom:1px solid var(--border);color:var(--muted);
+    text-transform:uppercase;letter-spacing:.6px}
+  /* horizontal scroll so the 7 nowrap columns stay reachable on narrow viewports */
+  .tablescroll{overflow-x:auto;-webkit-overflow-scrolling:touch}
+  table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+  th,td{padding:8px 14px;text-align:right;white-space:nowrap}
+  th:first-child,td:first-child{text-align:left}
+  thead th{cursor:pointer;color:var(--muted);font-weight:600;font-size:12px;border-bottom:1px solid var(--border);user-select:none}
+  thead th:hover{color:var(--txt)}
+  thead th .arrow{opacity:.6;font-size:10px}
+  tbody tr{border-bottom:1px solid #1f2733}
+  tbody tr:hover{background:var(--panel2)}
+  tbody tr:last-child{border-bottom:0}
+  td.name{font-weight:600}
+  td.add{color:var(--accent2)}
+  td.del{color:var(--danger)}
+  .bot-badge{font-size:10px;color:var(--warn);border:1px solid var(--warn);border-radius:4px;padding:0 4px;margin-left:6px;vertical-align:middle}
+  .foot{color:var(--muted);font-size:11.5px;margin-top:10px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <h1 id="appTitle">Git Activity</h1>
+    <span class="sub" id="rangeSub"></span>
+  </header>
+
+  <!-- KPI header cards (respect bots toggle) -->
+  <section class="kpis" id="kpis"></section>
+  <p class="scopenote">KPI cards and the developer leaderboard show all-time totals. The Time range / From-To controls zoom only the chart.</p>
+
+  <!-- Controls -->
+  <section class="controls">
+    <div class="grp">
+      <span class="lbl">Granularity</span>
+      <div class="seg" id="segPeriod">
+        <button data-v="day">Day</button>
+        <button data-v="week">Week</button>
+        <button data-v="month">Month</button>
+      </div>
+    </div>
+    <div class="grp">
+      <span class="lbl">Metric</span>
+      <div class="seg" id="segMetric">
+        <button data-v="commits">Commits</button>
+        <button data-v="added">Lines +</button>
+        <button data-v="deleted">Lines −</button>
+        <button data-v="net">Net</button>
+        <button data-v="churn">Churn</button>
+      </div>
+    </div>
+    <div class="grp">
+      <span class="lbl">View</span>
+      <div class="seg" id="segDim">
+        <button data-v="org">Organization</button>
+        <button data-v="dev">By developer</button>
+        <button data-v="repo">By repository</button>
+      </div>
+    </div>
+    <div class="grp" id="grpTop">
+      <span class="lbl">Top</span>
+      <div class="seg" id="segTop">
+        <button data-v="5">5</button>
+        <button data-v="10">10</button>
+        <button data-v="15">15</button>
+        <button data-v="all">All</button>
+      </div>
+    </div>
+    <div class="grp" id="grpStack">
+      <span class="lbl">Display</span>
+      <div class="seg" id="segStack">
+        <button data-v="stacked">Stacked</button>
+        <button data-v="lines">Lines</button>
+      </div>
+    </div>
+    <div class="grp" id="grpScale">
+      <span class="lbl">Y scale</span>
+      <div class="seg" id="segScale">
+        <button data-v="linear">Linear</button>
+        <button data-v="log">Log</button>
+      </div>
+    </div>
+    <div class="grp">
+      <span class="lbl">Time range</span>
+      <div class="seg" id="segRange">
+        <button data-v="all">All</button>
+        <button data-v="3y">3y</button>
+        <button data-v="1y">1y</button>
+      </div>
+    </div>
+    <div class="grp">
+      <span class="lbl">From / To (year)</span>
+      <div class="seg">
+        <select id="fromYear" title="From year"></select>
+        <select id="toYear" title="To year"></select>
+      </div>
+    </div>
+    <label class="chk"><input type="checkbox" id="botChk"> Include bots</label>
+  </section>
+
+  <div id="chart"></div>
+  <div class="foot" id="chartFoot"></div>
+
+  <!-- Leaderboard -->
+  <section class="tablewrap">
+    <h2>Developer leaderboard · all-time</h2>
+    <div class="tablescroll">
+      <table id="board">
+        <thead><tr id="boardHead"></tr></thead>
+        <tbody id="boardBody"></tbody>
+      </table>
+    </div>
+  </section>
+</div>
+
+<script src="data.js"></script>
+<script>
+"use strict";
+/* =========================================================================
+   Git-activity dashboard (org-agnostic; title comes from DATA.org)
+   Data: window.GIT_ACTIVITY (loaded via data.js)
+     days   : ["YYYY-MM-DD", ...]                       sorted, SPARSE
+     devs   : [{name,isBot,commits,additions,deletions,first,last}]  by commits desc
+     repos  : [{name,commits,additions,deletions}]                   by commits desc
+     byDev  : [[dayIdx, devIdx,  commits, add, del], ...]
+     byRepo : [[dayIdx, repoIdx, isBot, commits, add, del], ...]  (isBot: 0|1, per canonical-dev classification)
+     totals : {commits,additions,deletions,repos,devs,bots,firstDay,lastDay}
+   ========================================================================= */
+
+const DATA = window.GIT_ACTIVITY;
+
+/* ---------- number formatting ---------- */
+// full value with thousands separators (used in tooltip / table)
+function fmt(n){
+  const r = Math.round(n);
+  return (r < 0 ? '-' : '') + Math.abs(r).toLocaleString('en-US');
+}
+// compact value (used on axis / KPI for big LOC): 1.2M, 34K, 1.1B
+function fmtShort(n){
+  const a = Math.abs(n), s = n < 0 ? '-' : '';
+  if (a >= 1e9) return s + (a/1e9).toFixed(1).replace(/\.0$/,'') + 'B';
+  if (a >= 1e6) return s + (a/1e6).toFixed(1).replace(/\.0$/,'') + 'M';
+  if (a >= 1e3) return s + (a/1e3).toFixed(1).replace(/\.0$/,'') + 'K';
+  return s + a.toLocaleString('en-US');
+}
+
+/* ---------- date bucketing ---------- */
+// Monday (ISO week start) of the week containing dateStr -> "YYYY-MM-DD".
+// Derived from the date string itself (days[] is sparse, never from index).
+function isoWeekMonday(dateStr){
+  const [y,m,d] = dateStr.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m-1, d));
+  const dow = dt.getUTCDay();                 // 0=Sun .. 6=Sat
+  const shift = (dow === 0 ? -6 : 1 - dow);   // back to Monday
+  dt.setUTCDate(dt.getUTCDate() + shift);
+  return dt.toISOString().slice(0,10);
+}
+// bucket key for a given day string + granularity
+function bucketKey(dayStr, period){
+  if (period === 'day')   return dayStr;
+  if (period === 'week')  return isoWeekMonday(dayStr);
+  return dayStr.slice(0,7);                    // month -> "YYYY-MM"
+}
+// shift a YYYY-MM-DD by N years (N can be negative)
+function shiftYears(dayStr, years){
+  const [y,m,d] = dayStr.split('-').map(Number);
+  return `${y+years}-${String(m).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
+}
+
+/* ---------- metric extraction ---------- */
+// from a raw edge row; `base` = column index of `commits` (2 for byDev, 3 for byRepo)
+function metricFromRow(row, metric, base){
+  base = base || 2;
+  const c = row[base], a = row[base+1], dl = row[base+2];
+  switch(metric){
+    case 'commits': return c;
+    case 'added':   return a;
+    case 'deleted': return dl;
+    case 'net':     return a - dl;
+    case 'churn':   return a + dl;
+  }
+  return 0;
+}
+// from an entity total {commits,additions,deletions}
+function metricFromEntity(e, metric){
+  switch(metric){
+    case 'commits': return e.commits;
+    case 'added':   return e.additions;
+    case 'deleted': return e.deletions;
+    case 'net':     return e.additions - e.deletions;
+    case 'churn':   return e.additions + e.deletions;
+  }
+  return 0;
+}
+
+const METRIC_LABEL = {
+  commits:'Commits', added:'Lines added', deleted:'Lines deleted',
+  net:'Net lines (added − deleted)', churn:'Churn (added + deleted)'
+};
+
+/* =========================================================================
+   PURE ROLLUP
+   rollup(period, metric, dimension, opts) -> { periods:[...], series:[{name,data}] }
+     period    : 'day' | 'week' | 'month'
+     metric    : 'commits' | 'added' | 'deleted' | 'net' | 'churn'
+     dimension : 'org' | 'dev' | 'repo'
+     opts      : { includeBots:bool, topN:number|'all', data?:GIT_ACTIVITY }
+   - org : single total series, bot-filtered like the dev list
+   - dev/repo : top-N entities (ranked by selected metric) + "Others"
+   Buckets derived from the date string; series aligned to a shared sorted
+   period axis. Returns {periods:[], series:[]} when nothing is selectable.
+   ========================================================================= */
+function rollup(period, metric, dimension, opts){
+  opts = opts || {};
+  const D = opts.data || DATA;
+  const includeBots = !!opts.includeBots;
+  let topN = opts.topN;
+  if (topN === 'all' || topN == null) topN = Infinity;
+  topN = Number(topN);
+
+  const isRepo = (dimension === 'repo');
+  const rows = isRepo ? D.byRepo : D.byDev;   // org also rolls up the dev edges
+  const ents = isRepo ? D.repos : D.devs;
+
+  // entity eligibility: a repo is never itself a bot, so every repo entity is
+  // selectable; bot filtering for repos happens per-edge below (each byRepo edge
+  // carries an isBot flag). Devs are filtered here by the bot toggle.
+  const eligible = ents.map(e => isRepo ? true : (includeBots || !e.isBot));
+
+  // ---- decide series layout & per-entity -> series index map ----
+  let seriesNames = [];
+  let othersIdx = -1;                 // series slot for the "Others" bucket (-1 = none)
+  const entToSeries = new Int32Array(ents.length).fill(-1); // -1 = skip
+
+  if (dimension === 'org'){
+    seriesNames = ['Organization'];
+    for (let i=0;i<ents.length;i++) if (eligible[i]) entToSeries[i] = 0;
+  } else {
+    // rank eligible entities by the selected metric (desc)
+    const ranked = [];
+    for (let i=0;i<ents.length;i++) if (eligible[i])
+      ranked.push([i, metricFromEntity(ents[i], metric)]);
+    ranked.sort((a,b)=> b[1]-a[1]);
+
+    const topCount = Math.min(topN, ranked.length);
+    for (let r=0;r<topCount;r++){
+      const ei = ranked[r][0];
+      entToSeries[ei] = r;
+      seriesNames.push(ents[ei].name);
+    }
+    // remaining eligible entities collapse into "Others"
+    if (ranked.length > topCount){
+      othersIdx = seriesNames.length;
+      seriesNames.push('Others');
+      for (let r=topCount;r<ranked.length;r++) entToSeries[ranked[r][0]] = othersIdx;
+    }
+  }
+
+  // guard: no selectable series
+  if (seriesNames.length === 0) return { periods:[], series:[] };
+
+  // ---- accumulate: one Map(bucket -> value) per series ----
+  const accum = seriesNames.map(()=> new Map());
+  const periodSet = new Set();
+
+  // repo edges carry isBot at index 2, so their metric columns start at 3
+  const mBase = isRepo ? 3 : 2;
+  for (let k=0;k<rows.length;k++){
+    const row = rows[k];
+    if (isRepo && !includeBots && row[2]) continue;  // drop bot-contributed repo edges
+    const si = entToSeries[row[1]];
+    if (si < 0) continue;                       // entity not shown
+    const bucket = bucketKey(D.days[row[0]], period);
+    periodSet.add(bucket);
+    accum[si].set(bucket, (accum[si].get(bucket) || 0) + metricFromRow(row, metric, mBase));
+  }
+
+  const periods = Array.from(periodSet).sort();
+  const series = seriesNames.map((name, si)=>({
+    name,
+    isOthers: si === othersIdx,
+    data: periods.map(p => accum[si].get(p) || 0)
+  }));
+
+  return { periods, series };
+}
+// expose for quick console testing
+window.rollup = rollup;
+
+/* =========================================================================
+   UI STATE + RENDER
+   ========================================================================= */
+const state = {
+  period:'month', metric:'commits', dimension:'org',
+  topN:10, stacked:true, includeBots:false, range:'all', scale:'linear'
+};
+let sort = { col:'commits', dir:-1 };           // leaderboard sort
+
+// live dataZoom window (percent), preserved across non-range redraws so toggling
+// metric/bots/top/etc. does not snap the user's manual zoom back to the preset.
+let zoom = { start: 0, end: 100 };
+let resetZoomNext = false;        // set by the Time-range control to re-anchor zoom
+let lastPeriods = [];             // current period axis, for the From/To year picker
+
+const chart = echarts.init(document.getElementById('chart'), null, {renderer:'canvas'});
+window.addEventListener('resize', ()=> chart.resize());
+// track user drags / programmatic zoom so we can carry the window across redraws
+chart.on('datazoom', ()=>{
+  const opt = chart.getOption();
+  const dz = opt && opt.dataZoom;
+  if (dz && dz[0] && typeof dz[0].start === 'number'){
+    zoom = { start: dz[0].start, end: dz[0].end };
+  }
+});
+// preserve which series the user toggled in the legend across redraws, so that
+// changing metric/period/range/top/etc. does NOT reset the developer selection.
+let legendSelected = {};
+chart.on('legendselectchanged', (p)=>{ legendSelected = p.selected; });
+
+// distinct palette for dark bg; Others forced to gray downstream
+const PALETTE = [
+  '#58a6ff','#3fb950','#d29922','#f85149','#bc8cff','#39c5cf','#ff7b72','#7ee787',
+  '#ffa657','#79c0ff','#d2a8ff','#56d364','#e3b341','#ff9bce','#a5d6ff','#f0883e',
+  '#6cb6ff','#8ddb8c','#fdcb6e','#e06c75','#c678dd','#56b6c2','#e5c07b','#98c379'
+];
+
+/* ---------- KPI cards (independent of dimension; respect bots toggle) ---------- */
+function renderKpis(){
+  const inc = state.includeBots;
+  let commits=0, add=0, del=0, devCount=0;
+  for (const d of DATA.devs){
+    if (!inc && d.isBot) continue;
+    commits += d.commits; add += d.additions; del += d.deletions; devCount++;
+  }
+  const net = add - del;
+  const cards = [
+    {label:'Commits',        val:fmt(commits)},
+    {label:'Lines added',    val:fmtShort(add),  cls:'add'},
+    {label:'Lines deleted',  val:fmtShort(del),  cls:'del'},
+    {label:'Net lines',      val:fmtShort(net)},
+    {label:inc?'Developers (incl. bots)':'Developers', val:fmt(devCount)},
+    {label:'Repositories',   val:fmt(DATA.totals.repos)},
+    {label:'Date range',     val:`${DATA.totals.firstDay} → ${DATA.totals.lastDay}`, small:true}
+  ];
+  document.getElementById('kpis').innerHTML = cards.map(c=>
+    `<div class="kpi ${c.cls||''}"><div class="label">${c.label}</div>`+
+    `<div class="val ${c.small?'small':''}">${c.val}</div></div>`).join('');
+}
+
+/* ---------- time-range -> dataZoom start% ---------- */
+function rangeStartPct(periods){
+  if (state.range === 'all' || periods.length < 2) return 0;
+  const years = state.range === '1y' ? 1 : 3;
+  let cutoff = shiftYears(DATA.totals.lastDay, -years);
+  if (state.period === 'month') cutoff = cutoff.slice(0,7);   // compare in same fmt
+  // first period >= cutoff (labels are zero-padded -> lexicographic compare ok)
+  let idx = periods.findIndex(p => p >= cutoff);
+  if (idx < 0) idx = 0;
+  return idx / (periods.length - 1) * 100;
+}
+
+/* ---------- main chart render ---------- */
+function renderChart(){
+  // capture the live legend selection before we rebuild (notMerge) the chart, so
+  // the user's developer selection survives any control change. Reading getOption()
+  // covers real clicks (which also fire legendselectchanged) AND any programmatic
+  // toggle. NOTE: getOption() is undefined until the first setOption, so guard it.
+  const liveOpt = chart.getOption();
+  const liveLegend = liveOpt && Array.isArray(liveOpt.legend) ? liveOpt.legend[0] : null;
+  if (liveLegend && liveLegend.selected){
+    legendSelected = Object.assign({}, legendSelected, liveLegend.selected);
+  }
+
+  const {periods, series} = rollup(state.period, state.metric, state.dimension, {
+    includeBots: state.includeBots, topN: state.topN
+  });
+
+  lastPeriods = periods;
+  // only the Time-range buttons re-anchor the zoom window; every other control
+  // keeps the user's current zoom (see resetZoomNext / chart 'datazoom' handler).
+  if (resetZoomNext){
+    zoom = { start: rangeStartPct(periods), end: 100 };
+    resetZoomNext = false;
+  }
+
+  const foot = document.getElementById('chartFoot');
+  if (!periods.length || !series.length){
+    chart.clear();
+    chart.setOption({
+      title:{ text:'No data for the current selection', left:'center', top:'middle',
+              textStyle:{color:'#8b949e', fontSize:15, fontWeight:400} }
+    });
+    foot.textContent = '';
+    return;
+  }
+
+  // log Y makes spiky LOC readable, but: it can't show negatives (net) and
+  // stacking on a log axis is meaningless -> fall back to linear for net, and
+  // force non-stacked lines whenever log is active.
+  const logActive = state.scale === 'log' && state.metric !== 'net';
+  const stacked = (state.dimension !== 'org') && state.stacked && !logActive;
+  const isOrg = state.dimension === 'org';
+
+  const echSeries = series.map((s, i)=>{
+    const isOthers = s.isOthers;
+    const color = isOthers ? '#6b7280' : PALETTE[i % PALETTE.length];
+    const base = {
+      name: s.name,
+      type: 'line',
+      data: s.data,
+      showSymbol: false,
+      smooth: false,
+      lineStyle: { width: isOrg ? 2.2 : 1.4 },
+      itemStyle: { color },
+      emphasis: { focus: 'series' }
+    };
+    if (stacked){
+      base.stack = 'total';
+      base.areaStyle = { opacity: 0.55 };
+      base.lineStyle.width = 0.8;
+    } else if (isOrg){
+      base.areaStyle = { opacity: 0.18 };
+    }
+    return base;
+  });
+
+  const option = {
+    backgroundColor: 'transparent',
+    color: PALETTE,
+    textStyle: { color: '#e6edf3' },
+    title: {
+      text: `${METRIC_LABEL[state.metric]} · ${state.period} · ` +
+            (isOrg ? 'organization' : (state.dimension==='dev'?'by developer':'by repository')),
+      left: 10, top: 6, textStyle:{ fontSize:13, fontWeight:600, color:'#8b949e' }
+    },
+    grid: { left: 64, right: 24, top: 70, bottom: 96 },
+    tooltip: {
+      trigger: 'axis',
+      backgroundColor: 'rgba(22,27,34,0.96)',
+      borderColor: '#2a3140', borderWidth: 1,
+      textStyle: { color:'#e6edf3', fontSize:12 },
+      // period header + per-series values (capped) + total
+      formatter: (params)=>{
+        if (!params.length) return '';
+        const head = `<div style="font-weight:700;margin-bottom:5px">${params[0].axisValue}</div>`;
+        const total = params.reduce((s,p)=> s + (p.value||0), 0);
+        const shown = params.filter(p => p.value)            // drop exact zeros
+          .sort((a,b)=> Math.abs(b.value)-Math.abs(a.value));
+        const CAP = 16;
+        let body = shown.slice(0,CAP).map(p =>
+          `${p.marker} ${p.seriesName}: <b>${fmt(p.value)}</b>`).join('<br>');
+        if (shown.length > CAP) body += `<br><span style="color:#8b949e">+${shown.length-CAP} more…</span>`;
+        const totalRow = params.length > 1
+          ? `<div style="margin-top:5px;padding-top:4px;border-top:1px solid #2a3140">Total: <b>${fmt(total)}</b></div>`
+          : '';
+        return head + (body || '<span style="color:#8b949e">0</span>') + totalRow;
+      }
+    },
+    legend: isOrg ? { show:false } : {
+      type:'scroll', top: 30, left: 10, right: 10,
+      textStyle:{ color:'#c9d1d9', fontSize:11 },
+      inactiveColor:'#484f58', pageTextStyle:{color:'#8b949e'},
+      selected: legendSelected            // carry user's dev selection across redraws
+    },
+    xAxis: {
+      type: 'category', data: periods, boundaryGap: false,
+      axisLine:{ lineStyle:{ color:'#2a3140' } },
+      axisLabel:{ color:'#8b949e', hideOverlap:true },
+      axisTick:{ show:false }
+    },
+    yAxis: {
+      type: logActive ? 'log' : 'value',
+      // log axis: base-10, floor at 1 so zero/empty buckets just drop out as gaps
+      ...(logActive ? { logBase: 10, min: 1 } : {}),
+      axisLabel:{ color:'#8b949e', formatter:(v)=> fmtShort(v) },
+      splitLine:{ lineStyle:{ color:'#1f2733' } }
+    },
+    dataZoom: [
+      { type:'inside', start: zoom.start, end: zoom.end },
+      { type:'slider', start: zoom.start, end: zoom.end, height: 26, bottom: 26,
+        backgroundColor:'#0e1117', borderColor:'#2a3140',
+        fillerColor:'rgba(88,166,255,0.18)',
+        dataBackground:{ lineStyle:{color:'#30363d'}, areaStyle:{color:'#1c2230'} },
+        handleStyle:{ color:'#58a6ff' }, textStyle:{ color:'#8b949e' } }
+    ],
+    series: echSeries
+  };
+
+  chart.setOption(option, true);   // notMerge: clear stale series/legend
+
+  // footnote: series + period counts
+  const entWord = state.dimension==='repo' ? 'repos' : (state.dimension==='dev'?'developers':'series');
+  const logNote = logActive ? ' · log Y (lines)'
+    : (state.scale === 'log' && state.metric === 'net' ? ' · log n/a for net (has negatives)' : '');
+  foot.textContent =
+    `${series.length} ${entWord} · ${periods.length} ${state.period} buckets · ` +
+    `${periods[0]} → ${periods[periods.length-1]}` +
+    (state.includeBots ? ' · bots included' : ' · bots excluded') + logNote;
+}
+
+/* ---------- leaderboard ---------- */
+const COLS = [
+  {key:'name',      label:'Developer'},
+  {key:'commits',   label:'Commits'},
+  {key:'additions', label:'Added'},
+  {key:'deletions', label:'Deleted'},
+  {key:'net',       label:'Net'},
+  {key:'first',     label:'First'},
+  {key:'last',      label:'Last'}
+];
+function devRows(){
+  const inc = state.includeBots;
+  return DATA.devs
+    .filter(d => inc || !d.isBot)
+    .map(d => ({...d, net: d.additions - d.deletions}));
+}
+function renderBoard(){
+  // header with sort arrows
+  document.getElementById('boardHead').innerHTML = COLS.map(c=>{
+    const arrow = sort.col===c.key ? `<span class="arrow">${sort.dir<0?'▼':'▲'}</span>` : '';
+    return `<th data-col="${c.key}">${c.label} ${arrow}</th>`;
+  }).join('');
+
+  const rows = devRows();
+  const dir = sort.dir, col = sort.col;
+  rows.sort((a,b)=>{
+    let av=a[col], bv=b[col];
+    if (typeof av === 'string'){ return av<bv?-dir : av>bv?dir : 0; }
+    return (av-bv)*dir;
+  });
+
+  document.getElementById('boardBody').innerHTML = rows.map(d=>{
+    const bot = d.isBot ? '<span class="bot-badge">bot</span>' : '';
+    return `<tr>`+
+      `<td class="name">${escapeHtml(d.name)}${bot}</td>`+
+      `<td>${fmt(d.commits)}</td>`+
+      `<td class="add">${fmt(d.additions)}</td>`+
+      `<td class="del">${fmt(d.deletions)}</td>`+
+      `<td>${fmt(d.net)}</td>`+
+      `<td>${d.first}</td>`+
+      `<td>${d.last}</td>`+
+    `</tr>`;
+  }).join('');
+}
+function escapeHtml(s){ return s.replace(/[&<>"]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+
+/* ---------- segmented-control wiring ---------- */
+function setupSeg(id, key, onChange){
+  const el = document.getElementById(id);
+  el.addEventListener('click', e=>{
+    const btn = e.target.closest('button'); if (!btn) return;
+    let v = btn.dataset.v;
+    if (key === 'topN' && v !== 'all') v = v;           // keep string '5'/'10'/...
+    if (key === 'stacked') state.stacked = (v === 'stacked');
+    else state[key] = v;
+    syncSeg(id, key);
+    onChange && onChange();
+  });
+}
+function syncSeg(id, key){
+  const el = document.getElementById(id);
+  let cur;
+  if (key === 'stacked') cur = state.stacked ? 'stacked' : 'lines';
+  else cur = String(state[key]);
+  el.querySelectorAll('button').forEach(b=>{
+    b.classList.toggle('on', b.dataset.v === cur);
+  });
+}
+
+// enable/disable controls that are irrelevant for the current view.
+// Top: dev/repo only. Display (stacked/lines): dev/repo AND not log (log forces lines).
+function setGrp(id, enabled){
+  const el = document.getElementById(id);
+  el.style.opacity = enabled ? 1 : .4;
+  el.style.pointerEvents = enabled ? 'auto' : 'none';
+}
+function applyControlState(){
+  const org = state.dimension === 'org';
+  const logActive = state.scale === 'log' && state.metric !== 'net';
+  setGrp('grpTop',   !org);
+  setGrp('grpStack', !org && !logActive);
+}
+
+function rerender(){ renderKpis(); applyControlState(); renderChart(); }
+
+setupSeg('segPeriod', 'period', renderChart);
+setupSeg('segMetric', 'metric', ()=>{ applyControlState(); renderChart(); });
+setupSeg('segDim',    'dimension', rerender);
+setupSeg('segTop',    'topN',   renderChart);
+setupSeg('segStack',  'stacked',renderChart);
+setupSeg('segScale',  'scale',  ()=>{ applyControlState(); renderChart(); });
+setupSeg('segRange',  'range',  ()=>{ resetZoomNext = true; renderChart(); });
+
+/* ---------- From/To year picker -> arbitrary historical window ---------- */
+(function initYearPickers(){
+  const fromSel = document.getElementById('fromYear');
+  const toSel   = document.getElementById('toYear');
+  const y0 = Number(DATA.totals.firstDay.slice(0,4));
+  const y1 = Number(DATA.totals.lastDay.slice(0,4));
+  let fromOpts = '<option value="start">From: start</option>';
+  let toOpts = '';
+  for (let y=y0; y<=y1; y++){
+    fromOpts += `<option value="${y}">From: ${y}</option>`;
+    toOpts   += `<option value="${y}">To: ${y}</option>`;
+  }
+  toOpts += '<option value="end" selected>To: latest</option>';
+  fromSel.innerHTML = fromOpts;
+  toSel.innerHTML   = toOpts;
+
+  // period labels are zero-padded ('YYYY-MM[-DD]'), so lexicographic compares
+  // against a bare 'YYYY' string select the right bucket boundaries.
+  function apply(){
+    if (!lastPeriods.length) return;
+    const fromY = fromSel.value, toY = toSel.value;
+    let s = 0, e = lastPeriods.length - 1;
+    if (fromY !== 'start'){
+      const i = lastPeriods.findIndex(p => p >= fromY);
+      s = i < 0 ? lastPeriods.length - 1 : i;
+    }
+    if (toY !== 'end'){
+      const nextY = String(Number(toY) + 1);
+      const i = lastPeriods.findIndex(p => p >= nextY);
+      e = (i < 0 ? lastPeriods.length : i) - 1;
+    }
+    if (e < s) e = s;
+    // startValue/endValue address the category axis by index, granularity-agnostic
+    chart.dispatchAction({ type:'dataZoom', startValue:s, endValue:e });
+  }
+  fromSel.addEventListener('change', apply);
+  toSel.addEventListener('change', apply);
+})();
+
+document.getElementById('botChk').addEventListener('change', e=>{
+  state.includeBots = e.target.checked;
+  renderKpis(); renderChart(); renderBoard();    // all three respect the toggle
+});
+
+document.getElementById('boardHead').addEventListener('click', e=>{
+  const th = e.target.closest('th'); if (!th) return;
+  const col = th.dataset.col;
+  if (sort.col === col) sort.dir *= -1;
+  else { sort.col = col; sort.dir = (col==='name'||col==='first'||col==='last') ? 1 : -1; }
+  renderBoard();
+});
+
+/* ---------- init ---------- */
+// title adapts to the org baked into the dataset (generator sets DATA.org)
+const ORG_NAME = DATA.org || 'Git';
+document.getElementById('appTitle').textContent = `${ORG_NAME} git activity`;
+document.title = `${ORG_NAME} git activity`;
+document.getElementById('rangeSub').textContent =
+  `${DATA.totals.commits.toLocaleString('en-US')} commits · ${DATA.totals.repos} repos · ` +
+  `${DATA.totals.devs} devs (${DATA.totals.bots} bots) · ${DATA.totals.firstDay} → ${DATA.totals.lastDay}`;
+
+// reflect initial state into every segmented control
+[['segPeriod','period'],['segMetric','metric'],['segDim','dimension'],
+ ['segTop','topN'],['segStack','stacked'],['segScale','scale'],['segRange','range']]
+  .forEach(([id,key])=> syncSeg(id,key));
+
+renderKpis();
+applyControlState();
+renderChart();
+renderBoard();
+</script>
+</body>
+</html>
